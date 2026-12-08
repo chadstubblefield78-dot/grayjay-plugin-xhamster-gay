@@ -1,20 +1,20 @@
 {
-  "name": "XHamster",
-  "description": "XHamster video source for Grayjay",
-  "author": "Your Name",
-  "authorUrl": "https://your-site.com",
+  "name": "XHamster (Gay)",
+  "description": "Custom gay-only XHamster plugin for Grayjay",
+  "author": "Chad Stubblefield",
   "sourceUrl": "https://raw.githubusercontent.com/Kermitropolis2424/grayjay-plugin-xhamster/refs/heads/main/config.json",
   "repositoryUrl": "https://github.com/Kermitropolis2424/grayjay-plugin-xhamster",
   "scriptUrl": "https://raw.githubusercontent.com/Kermitropolis2424/grayjay-plugin-xhamster/refs/heads/main/script.js",
-  "version": 1,
+  "version": 2,
   "iconUrl": "./icon.png",
   "id": "74829387479293857",
   "scriptSignature": "",
   "scriptPublicKey": "",
-  "packages": ["Http"],
+  "packages": ["Http", "DOMParser"],
   "allowEval": false,
   "allowUrls": [
     "https://xhamster.com",
-    "https://*.xhamster.com"
+    "https://*.xhamster.com",
+    "https://*.xhcdn.com"
   ]
 }
