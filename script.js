@@ -1,246 +1,256 @@
-// XHamster Grayjay Plugin
-// script.js
-
 const PLATFORM = "XHamster";
 const BASE_URL = "https://xhamster.com";
-const API_URL = "https://api.xhamster.com";
-const PLUGIN_ID = "74829387479293857"; 
+const GAY_HOME_URL = BASE_URL + "/gay";
+const PLUGIN_ID = "74829387479293857";
 
-// Renamed from 'source' to 'pluginConfig' to avoid the syntax error
-const pluginConfig = {
-    name: PLATFORM,
-    version: "1.0.0",
-    
-    // Required: Get home content
-    getHome: function() {
-        return getContent({
-            url: BASE_URL + "/videos/new",
-            type: "new"
-        });
-    },
-    
-    // Required: Search functionality
-    search: function(query, type, order, filters) {
-        const searchUrl = BASE_URL + "/search/" + encodeURIComponent(query);
-        return getContent({
-            url: searchUrl,
-            type: "search"
-        });
-    },
-    
-    // Required: Get video details and sources
-    getVideoDetails: function(url) {
-        return fetchVideoDetails(url);
-    },
-    
-    // Optional: Get content by URL
-    getContent: function(url, type) {
-        return getContent({
-            url: url,
-            type: type || "browse"
-        });
-    },
-    
-    // Optional: Check if URL is a channel/user
-    isChannelUrl: function(url) {
-        return url.includes("/users/") || url.includes("/channels/");
-    },
-    
-    // Optional: Get channel content
-    getChannel: function(url) {
-        return getContent({
-            url: url,
-            type: "channel"
-        });
-    }
+let config = {};
+
+const DEFAULT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:143.0) Gecko/20100101 Firefox/143.0",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+    "Referer": GAY_HOME_URL
 };
 
-// Helper: Fetch and parse video listings
-function getContent(options) {
-    // Uses Grayjay's native http package
-    const res = http.GET(options.url, {}, true);
-    
-    if (!res.isOk) {
-        throw new Error("Failed to fetch content: " + res.status);
+function withPage(url, page) {
+    if (!page || page <= 1) return url;
+    const clean = url.replace(/([?&])page=\d+/g, "").replace(/[?&]$/, "");
+    const sep = clean.includes("?") ? "&" : "?";
+    return `${clean}${sep}page=${page}`;
+}
+
+function normalizeUrl(url) {
+    if (!url) return "";
+    if (url.startsWith("//")) return "https:" + url;
+    if (url.startsWith("http")) return url;
+    return BASE_URL + (url.startsWith("/") ? url : "/" + url);
+}
+
+source.enable = function (conf, settings, savedStateStr) {
+    config = conf || {};
+};
+
+source.getHome = function () {
+    return getGayListingPager(GAY_HOME_URL, 1);
+};
+
+source.search = function (query, type, order, filters) {
+    const cleanQuery = (query || "").trim();
+    const gayQuery = cleanQuery
+        ? (/\bgay\b/i.test(cleanQuery) ? cleanQuery : `${cleanQuery} gay`)
+        : "gay";
+    const searchUrl = `${BASE_URL}/search/${encodeURIComponent(gayQuery)}`;
+    return getGayListingPager(searchUrl, 1);
+};
+
+source.isContentDetailsUrl = function (url) {
+    return typeof url === "string" && url.includes("xhamster.com") && url.includes("/videos/");
+};
+
+source.getContentDetails = function (url) {
+    return fetchVideoDetails(url);
+};
+
+source.isChannelUrl = function (url) {
+    return typeof url === "string" && (url.includes("/users/") || url.includes("/channels/") || url.includes("/creators/"));
+};
+
+source.getChannel = function (url) {
+    const fullUrl = normalizeUrl(url);
+    const slug = fullUrl.split("/").filter(Boolean).pop() || "creator";
+    return new PlatformChannel({
+        id: new PlatformID(PLATFORM, slug, config.id || PLUGIN_ID),
+        name: slug,
+        thumbnail: "",
+        banner: "",
+        subscribers: 0,
+        description: "",
+        url: fullUrl,
+        links: {}
+    });
+};
+
+source.getChannelContents = function (url, type, order, filters) {
+    const fullUrl = normalizeUrl(url);
+    return getGayListingPager(fullUrl, 1);
+};
+
+class XHamsterVideoPager extends VideoPager {
+    constructor(results, hasMore, baseUrl, page) {
+        super(results, hasMore, { baseUrl, page });
     }
-    
-    const html = res.body;
+
+    nextPage() {
+        return getGayListingPager(this.context.baseUrl, (this.context.page ?? 1) + 1);
+    }
+}
+
+function getGayListingPager(baseUrl, page) {
+    const pageUrl = withPage(baseUrl, page);
+    const res = http.GET(pageUrl, DEFAULT_HEADERS, true);
+
+    if (!res.isOk) {
+        throw new ScriptException(`Failed to fetch XHamster listing (${res.code})`);
+    }
+
+    const html = res.body || "";
     const videos = [];
-    const pager = { hasMore: false, nextPage: null };
-    
-    // Try JSON-LD or embedded data first
-    const jsonLdMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
-    if (jsonLdMatch) {
+    const seen = {};
+
+    // 1. JSON-LD itemListElement extraction
+    const jsonLdRegex = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
+    let ldMatch;
+    while ((ldMatch = jsonLdRegex.exec(html)) !== null) {
         try {
-            const jsonData = JSON.parse(jsonLdMatch[1]);
-            if (jsonData.itemListElement) {
-                jsonData.itemListElement.forEach(item => {
-                    if (item.item && videos.length < 20) {
-                        videos.push(new PlatformVideo({
-                            id: new PlatformID(PLATFORM, extractVideoId(item.item.url), PLUGIN_ID),
-                            name: item.item.name,
-                            thumbnails: new Thumbnails([new Thumbnail(item.item.thumbnail, 0)]),
-                            author: new PlatformAuthorLink(
-                                new PlatformID(PLATFORM, "xhamster", PLUGIN_ID),
-                                "XHamster",
-                                BASE_URL,
-                                ""
-                            ),
-                            datetime: Math.floor(Date.now() / 1000),
-                            url: item.item.url.startsWith("http") ? item.item.url : BASE_URL + item.item.url,
-                            duration: 0
-                        }));
-                    }
+            const jsonData = JSON.parse(ldMatch[1]);
+            const graphList = Array.isArray(jsonData["@graph"])
+                ? jsonData["@graph"].find(x => x && Array.isArray(x.itemListElement))?.itemListElement
+                : null;
+            const list = Array.isArray(jsonData.itemListElement) ? jsonData.itemListElement : graphList;
+
+            if (Array.isArray(list)) {
+                list.forEach(entry => {
+                    const item = entry && entry.item ? entry.item : entry;
+                    if (!item || !item.url) return;
+                    const fullUrl = normalizeUrl(item.url);
+                    const vid = extractVideoId(fullUrl);
+                    if (seen[vid]) return;
+                    seen[vid] = true;
+
+                    const thumbRaw = Array.isArray(item.thumbnailUrl)
+                        ? item.thumbnailUrl[0]
+                        : (item.thumbnailUrl || item.thumbnail || "");
+
+                    videos.push(new PlatformVideo({
+                        id: new PlatformID(PLATFORM, vid, config.id || PLUGIN_ID),
+                        name: (item.name || "Untitled").trim(),
+                        thumbnails: new Thumbnails([new Thumbnail(normalizeUrl(thumbRaw), 0)]),
+                        author: new PlatformAuthorLink(
+                            new PlatformID(PLATFORM, "xhamster", config.id || PLUGIN_ID),
+                            "XHamster",
+                            GAY_HOME_URL,
+                            ""
+                        ),
+                        datetime: Math.floor(Date.now() / 1000),
+                        url: fullUrl,
+                        duration: parseDuration(item.duration || "")
+                    }));
                 });
             }
         } catch (e) {}
     }
-    
-    // Parse HTML for video items
-    const thumbRegex = /<div[^>]*class="[^"]*thumb-list__item[^"]*"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*title="([^"]*)"[\s\S]*?<img[^>]*src="([^"]*)"[^>]*>[\s\S]*?<span[^>]*class="[^"]*thumb-image-container__duration[^"]*"[^>]*>([^<]*)<\/span>[\s\S]*?<\/div>/g;
-    let match;
-    let count = 0;
 
-    while ((match = thumbRegex.exec(html)) !== null && videos.length < 20) {
-        const url = match[1].startsWith("http") ? match[1] : BASE_URL + match[1];
-        const title = match[2].trim();
-        const thumbnail = match[3];
-        const durationStr = match[4].trim();
-        
+    // 2. HTML thumb fallback
+    const thumbRegex = /<div[^>]*class="[^"]*thumb-list__item[^"]*"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*title="([^"]*)"[\s\S]*?<img[^>]*(?:data-src|src)="([^"]*)"[^>]*>[\s\S]*?(?:<span[^>]*class="[^"]*thumb-image-container__duration[^"]*"[^>]*>([^<]*)<\/span>)?[\s\S]*?<\/div>/g;
+    let match;
+    while ((match = thumbRegex.exec(html)) !== null && videos.length < 40) {
+        const fullUrl = normalizeUrl(match[1]);
+        const vid = extractVideoId(fullUrl);
+        if (seen[vid]) continue;
+        seen[vid] = true;
+
         videos.push(new PlatformVideo({
-            id: new PlatformID(PLATFORM, extractVideoId(url), PLUGIN_ID),
-            name: title,
-            thumbnails: new Thumbnails([new Thumbnail(thumbnail, 0)]),
+            id: new PlatformID(PLATFORM, vid, config.id || PLUGIN_ID),
+            name: (match[2] || "").trim(),
+            thumbnails: new Thumbnails([new Thumbnail(normalizeUrl(match[3] || ""), 0)]),
             author: new PlatformAuthorLink(
-                new PlatformID(PLATFORM, "xhamster", PLUGIN_ID),
+                new PlatformID(PLATFORM, "xhamster", config.id || PLUGIN_ID),
                 "XHamster",
-                BASE_URL,
+                GAY_HOME_URL,
                 ""
             ),
             datetime: Math.floor(Date.now() / 1000),
-            url: url,
-            duration: parseDuration(durationStr)
+            url: fullUrl,
+            duration: parseDuration((match[4] || "").trim())
         }));
-        count++;
     }
-    
-    // Check for next page
-    const nextPageMatch = html.match(/<a[^>]*class="[^"]*next[^"]*"[^>]*href="([^"]+)"/);
-    if (nextPageMatch) {
-        pager.hasMore = true;
-        pager.nextPage = nextPageMatch[1].startsWith("http") ? nextPageMatch[1] : BASE_URL + nextPageMatch[1];
-    }
-    
-    return new PlatformVideoPager(videos, pager.hasMore, pager.nextPage);
+
+    const hasNext = /rel="next"|class="[^"]*next[^"]*"/i.test(html) && videos.length > 0;
+    return new XHamsterVideoPager(videos, hasNext, baseUrl, page);
 }
 
-// Helper: Fetch individual video details
 function fetchVideoDetails(url) {
-    const res = http.GET(url, {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.0"
-    }, true);
-    
+    const fullUrl = normalizeUrl(url);
+    const res = http.GET(fullUrl, DEFAULT_HEADERS, true);
+
     if (!res.isOk) {
-        throw new Error("Failed to fetch video details: " + res.status);
+        throw new ScriptException(`Failed to fetch video details (${res.code})`);
     }
-    
-    const html = res.body;
-    
-    // Extract video metadata
-    const titleMatch = html.match(/<h1[^>]*>([^<]+)<\/h1>/);
-    const title = titleMatch ? titleMatch[1].trim() : "Unknown";
-    
-    // Extract video sources from player configuration
-    const sourcesMatch = html.match(/"sources":\s*(\{[^}]*\})/);
-    const sources = [];
-    
-    if (sourcesMatch) {
-        try {
-            const sourcesData = JSON.parse(sourcesMatch[1]);
-            Object.keys(sourcesData).forEach(quality => {
-                if (typeof sourcesData[quality] === 'string' && sourcesData[quality].startsWith('http')) {
-                    sources.push({
-                        quality: quality,
-                        url: sourcesData[quality]
-                    });
-                }
-            });
-        } catch (e) {}
-    }
-    
-    // Alternative: Extract from video element
-    const videoMatch = html.match(/<video[^>]*>[\s\S]*?<source[^>]*src="([^"]+)"[^>]*>/);
-    if (videoMatch && sources.length === 0) {
-        sources.push({
-            quality: "auto",
-            url: videoMatch[1]
-        });
-    }
-    
-    // Extract thumbnail
-    const thumbMatch = html.match(/property="og:image"[^>]*content="([^"]+)"/);
-    const thumbnail = thumbMatch ? thumbMatch[1] : "";
-    
-    // Extract duration
-    const durationMatch = html.match(/"duration":\s*"([^"]+)"/);
-    const duration = durationMatch ? parseDuration(durationMatch[1]) : 0;
-    
-    // Extract author/uploader
-    const authorMatch = html.match(/"author":\s*\{[^}]*"name":\s*"([^"]+)"/);
-    const authorName = authorMatch ? authorMatch[1] : "Unknown";
-    
-    // Extract views
-    const viewsMatch = html.match(/"interactionCount":\s*"(\d+)"/);
-    const viewCount = viewsMatch ? parseInt(viewsMatch[1]) : 0;
-    
-    // Create video details object
-    const videoDetails = new PlatformVideoDetails({
-        id: new PlatformID(PLATFORM, extractVideoId(url), PLUGIN_ID),
+
+    const html = res.body || "";
+    const titleMatch = html.match(/<h1[^>]*>([^<]+)<\/h1>/i) || html.match(/<title>([^<]+)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].replace(/\s*-\s*xHamster.*$/i, "").trim() : "Untitled";
+
+    const hlsSources = [];
+    const mp4Sources = [];
+
+    const m3u8Matches = html.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/gi) || [];
+    const uniqueM3u8 = [...new Set(m3u8Matches.map(u => u.replace(/\\u002F/g, "/").replace(/\\\//g, "/")))];
+    uniqueM3u8.forEach((streamUrl, idx) => {
+        hlsSources.push(new HLSSource({
+            name: idx === 0 ? "HLS Auto" : `HLS ${idx + 1}`,
+            url: streamUrl,
+            duration: 0,
+            priority: idx === 0
+        }));
+    });
+
+    const mp4Matches = html.match(/https?:\/\/[^"'\s\\]+\.mp4[^"'\s\\]*/gi) || [];
+    const uniqueMp4 = [...new Set(mp4Matches.map(u => u.replace(/\\u002F/g, "/").replace(/\\\//g, "/")))];
+    uniqueMp4.forEach((streamUrl, idx) => {
+        mp4Sources.push(new VideoUrlSource({
+            name: `MP4 ${idx + 1}`,
+            url: streamUrl,
+            container: "mp4",
+            duration: 0
+        }));
+    });
+
+    const thumbMatch = html.match(/property="og:image"[^>]*content="([^"]+)"/i);
+    const thumbnail = thumbMatch ? normalizeUrl(thumbMatch[1]) : "";
+
+    return new PlatformVideoDetails({
+        id: new PlatformID(PLATFORM, extractVideoId(fullUrl), config.id || PLUGIN_ID),
         name: title,
         thumbnails: new Thumbnails([new Thumbnail(thumbnail, 0)]),
         author: new PlatformAuthorLink(
-            new PlatformID(PLATFORM, authorName, PLUGIN_ID),
-            authorName,
-            BASE_URL,
+            new PlatformID(PLATFORM, "xhamster", config.id || PLUGIN_ID),
+            "XHamster",
+            GAY_HOME_URL,
             ""
         ),
         datetime: Math.floor(Date.now() / 1000),
         description: "",
-        url: url,
-        duration: duration,
-        viewCount: viewCount,
-        sources: sources.map(s => new VideoSource({
-            quality: s.quality,
-            bitrate: 0,
-            duration: duration,
-            url: s.url,
-            container: "mp4"
-        }))
+        url: fullUrl,
+        duration: 0,
+        viewCount: 0,
+        isLive: false,
+        video: new VideoSourceDescriptor(mp4Sources),
+        hls: hlsSources.length > 0 ? hlsSources[0] : null
     });
-    
-    return videoDetails;
 }
 
-// Helper: Extract video ID from URL
 function extractVideoId(url) {
     const match = url.match(/\/videos\/([^\/\?#]+)/);
-    return match ? match[1] : url;
+    if (match) return match[1];
+    const tail = url.split("/").filter(Boolean).pop() || url;
+    return tail.split("-").pop() || tail;
 }
 
-// Helper: Parse duration string to seconds
 function parseDuration(durationStr) {
     if (!durationStr) return 0;
-    
-    const parts = durationStr.split(':').reverse();
+    const isoMatch = String(durationStr).match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/i);
+    if (isoMatch) {
+        return (parseInt(isoMatch[1] || 0, 10) * 3600) +
+               (parseInt(isoMatch[2] || 0, 10) * 60) +
+               parseInt(isoMatch[3] || 0, 10);
+    }
+    const parts = String(durationStr).trim().split(":").reverse();
     let seconds = 0;
-    
-    if (parts[0]) seconds += parseInt(parts[0]);
-    if (parts[1]) seconds += parseInt(parts[1]) * 60;
-    if (parts[2]) seconds += parseInt(parts[2]) * 3600;
-    
+    if (parts[0]) seconds += parseInt(parts[0], 10) || 0;
+    if (parts[1]) seconds += (parseInt(parts[1], 10) || 0) * 60;
+    if (parts[2]) seconds += (parseInt(parts[2], 10) || 0) * 3600;
     return seconds;
 }
 
-// Export the object so Grayjay can read it
-pluginConfig;
-        
+source;
